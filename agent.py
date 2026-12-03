@@ -40,6 +40,7 @@ from agent_tools import ToolRegistry, to_text
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_OLLAMA_MODEL = "llama3.1:8b"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
 SYSTEM_PROMPT = """You are the GeoMeta agent. You help users find environmental datasets in a catalog of NetCDF and Zarr files and extract exactly the subset they need. Today is {today}.
 
@@ -165,26 +166,28 @@ class AgentResult:
 # Retry attribution
 # --------------------------------------------------------------------------
 class _RetryWatcher(logging.Handler):
-    """Collects the "Retrying request to ... in N seconds" lines that the Groq SDK logs
-    (at INFO) when it waits on a rate limit or a server error, so a slow model call can be
-    attributed to waiting instead of guessed at."""
+    """Collects the "Retrying request to ... in N seconds" lines that the Groq and OpenAI
+    SDKs log (at INFO) when they wait on a rate limit or a server error, so a slow model
+    call can be attributed to waiting instead of guessed at."""
 
-    SDK_LOGGER = "groq._base_client"
+    SDK_LOGGERS = ("groq._base_client", "openai._base_client")
 
     def __init__(self) -> None:
         super().__init__(logging.INFO)
         self.waits: list[float] = []
-        self._logger = logging.getLogger(self.SDK_LOGGER)
-        self._old_level = self._logger.level
+        self._loggers = [logging.getLogger(n) for n in self.SDK_LOGGERS]
+        self._old_levels = [lg.level for lg in self._loggers]
 
     def attach(self) -> None:
-        self._logger.addHandler(self)
-        if self._logger.getEffectiveLevel() > logging.INFO:
-            self._logger.setLevel(logging.INFO)
+        for lg in self._loggers:
+            lg.addHandler(self)
+            if lg.getEffectiveLevel() > logging.INFO:
+                lg.setLevel(logging.INFO)
 
     def detach(self) -> None:
-        self._logger.removeHandler(self)
-        self._logger.setLevel(self._old_level)
+        for lg, level in zip(self._loggers, self._old_levels):
+            lg.removeHandler(self)
+            lg.setLevel(level)
 
     def emit(self, record: logging.LogRecord) -> None:
         m = re.search(r"Retrying request to .* in ([\d.]+) seconds", record.getMessage())
@@ -399,6 +402,26 @@ def make_groq_llm(model: str | None = None, temperature: float = 0.0, **kwargs: 
                     temperature=temperature, max_retries=3, **kwargs)
 
 
+def make_openai_llm(model: str | None = None, temperature: float = 0.0, **kwargs: Any):
+    """ChatOpenAI configured from the environment (.env is loaded automatically).
+
+    OPENAI_API_KEY    required
+    OPENAI_MODEL      model id (default: gpt-4o-mini). Must support tool calling.
+    OPENAI_BASE_URL   optional: Azure, a proxy, or any OpenAI-compatible server.
+    Some reasoning models reject temperature != 1: pass temperature=1 for those.
+    """
+    from dotenv import load_dotenv
+    load_dotenv()
+    if not os.getenv("OPENAI_API_KEY"):
+        raise RuntimeError("OPENAI_API_KEY is not set. Put it in a .env file next to run_agent.py.")
+    from langchain_openai import ChatOpenAI
+
+    if os.getenv("OPENAI_BASE_URL") and "base_url" not in kwargs:
+        kwargs["base_url"] = os.environ["OPENAI_BASE_URL"]
+    return ChatOpenAI(model=model or os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL),
+                      temperature=temperature, max_retries=3, **kwargs)
+
+
 def make_ollama_llm(model: str | None = None, temperature: float = 0.0,
                     num_ctx: int | None = None, **kwargs: Any):
     """ChatOllama configured from the environment (.env is loaded automatically).
@@ -423,7 +446,7 @@ def make_ollama_llm(model: str | None = None, temperature: float = 0.0,
 
 
 def make_llm(backend: str | None = None, model: str | None = None, **kwargs: Any):
-    """Pick the backend: LLM_BACKEND env var or argument ("ollama" | "groq")."""
+    """Pick the backend: LLM_BACKEND env var or argument ("ollama" | "groq" | "openai")."""
     from dotenv import load_dotenv
     load_dotenv()
     backend = (backend or os.getenv("LLM_BACKEND", "ollama")).lower()
@@ -431,7 +454,9 @@ def make_llm(backend: str | None = None, model: str | None = None, **kwargs: Any
         return make_ollama_llm(model=model, **kwargs)
     if backend == "groq":
         return make_groq_llm(model=model, **kwargs)
-    raise ValueError(f"Unknown LLM backend '{backend}' (use 'ollama' or 'groq').")
+    if backend == "openai":
+        return make_openai_llm(model=model, **kwargs)
+    raise ValueError(f"Unknown LLM backend '{backend}' (use 'ollama', 'groq' or 'openai').")
 
 
 def model_name(llm: Any) -> str | None:

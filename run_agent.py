@@ -4,10 +4,13 @@ Run the GeoMeta agent from the command line.
     python run_agent.py "Monthly sea surface temperature for the Mediterranean, 2010-2020"
     python run_agent.py "..." --backend ollama --model qwen3:8b --num-ctx 16384
     python run_agent.py "..." --backend groq --model openai/gpt-oss-120b
+    python run_agent.py "..." --backend openai --model gpt-4o-mini
 
 Needs: Qdrant running with an ingested catalog and Ollama serving nomic-embed-text.
 Backend "ollama" (default) also needs a tool-calling model pulled, e.g.
 `ollama pull llama3.1:8b`. Backend "groq" needs GROQ_API_KEY in .env (see .env.example).
+Backend "openai" needs OPENAI_API_KEY in .env and `pip install langchain-openai`
+(optional: OPENAI_MODEL, OPENAI_BASE_URL).
 
 Every run is saved to runs/<timestamp>.json (task, model, answer, tool calls,
 full message trace, token usage): this is the raw material for the evaluation.
@@ -57,9 +60,9 @@ def main() -> int:
     ap.add_argument("--max-mb", type=float, default=500, help="subset size limit (MB)")
     ap.add_argument("--out", default="subsets", help="folder for extracted subsets")
     ap.add_argument("--runs-dir", default="runs", help="folder for run records")
-    ap.add_argument("--backend", choices=["ollama", "groq"], default=None,
+    ap.add_argument("--backend", choices=["ollama", "groq", "openai"], default=None,
                     help="LLM backend (default: LLM_BACKEND env var, else ollama)")
-    ap.add_argument("--model", default=None, help="override OLLAMA_MODEL / GROQ_MODEL")
+    ap.add_argument("--model", default=None, help="override OLLAMA_MODEL / GROQ_MODEL / OPENAI_MODEL")
     ap.add_argument("--num-ctx", type=int, default=None,
                     help="Ollama context window in tokens (default 16384)")
     ap.add_argument("--max-result-chars", type=int, default=6000,
@@ -72,7 +75,10 @@ def main() -> int:
     ctx = ToolContext(catalog=build_catalog(), output_dir=out,
                       default_max_bytes=int(args.max_mb * 1_000_000),
                       provenance_path=out / "provenance.jsonl")
-    extra = {"num_ctx": args.num_ctx} if args.num_ctx and args.backend != "groq" else {}
+    from dotenv import load_dotenv
+    load_dotenv()    # so LLM_BACKEND set in .env is seen here, not only inside make_llm()
+    backend = (args.backend or os.getenv("LLM_BACKEND", "ollama")).lower()
+    extra = {"num_ctx": args.num_ctx} if args.num_ctx and backend == "ollama" else {}
     llm = make_llm(backend=args.backend, model=args.model, **extra)
     agent = GeoMetaAgent(llm, build_registry(ctx), max_steps=args.max_steps,
                          max_result_chars=args.max_result_chars,
@@ -101,7 +107,7 @@ def main() -> int:
     runs.mkdir(parents=True, exist_ok=True)
     path = runs / f"{datetime.now():%Y%m%d_%H%M%S}.json"
     path.write_text(json.dumps({
-        "task": args.task, "backend": args.backend or os.getenv("LLM_BACKEND", "ollama"),
+        "task": args.task, "backend": backend,
         "model": model_name(llm),
         "max_mb": args.max_mb, "max_steps": args.max_steps,
         "result": result.to_dict(), "provenance": ctx.log,
