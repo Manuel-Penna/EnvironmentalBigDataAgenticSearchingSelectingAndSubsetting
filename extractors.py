@@ -173,7 +173,7 @@ class BaseScientificExtractor(ABC):
 
     # TEMPORAL METADATA
     def _extract_temporal_metadata(self, ds: xr.Dataset, warnings: list[str]) -> TemporalMetadata:
-        possible_time_names = ["time", "times", "date", "t"]
+        possible_time_names = ["time", "times", "date", "t", "valid_time"]
 
         for name in possible_time_names:
             if name in ds.coords:
